@@ -1,0 +1,304 @@
+widget "tempest" {
+  // Live readings from your own Tempest weather station, from WeatherFlow's API, with the station's
+  // forecast. Needs a personal access token from tempestwx.com › settings › data authorizations; it's typed
+  // in on the phone and kept there encrypted. Tap the tile for every reading, the next hours and days.
+  page: 1
+  order: 3
+  size: 3x3
+  minSize: 3x2
+  meta { description: "Your Tempest weather station: live readings, wind, rain, pressure, lightning and its forecast"; version: "1.0"; license: "MIT"; category: "world"; owl: 24 }
+
+  state token = null secret
+  state units = "imperial" persist
+  // The station picked on the screen; null takes the account's first.
+  state stationPick = null persist
+
+  source now = clock every 30s
+  source stations = http(token == null ? null : "https://swd.weatherflow.com/swd/rest/stations", {Authorization: "Bearer ${token}"}) every 6h timeout 20s json status
+  let stationList = stations.out.stations ?? []
+  let sid = stationPick ?? stationList[0].station_id
+
+  let imperial = units == "imperial"
+  let uT = imperial ? "f" : "c"
+  let uW = imperial ? "mph" : "kph"
+  let uP = imperial ? "inhg" : "mb"
+  let uR = imperial ? "in" : "mm"
+  let uD = imperial ? "mi" : "km"
+  source wx = http(token == null || sid == null ? null : "https://swd.weatherflow.com/swd/rest/better_forecast?station_id=${enc(sid)}&units_temp=${enc(uT)}&units_wind=${enc(uW)}&units_pressure=${enc(uP)}&units_precip=${enc(uR)}&units_distance=${enc(uD)}", {Authorization: "Bearer ${token}"}) every 2m timeout 20s json status
+
+  let ok = wx.ok == true && wx.out.current_conditions != null
+  let cc = wx.out.current_conditions
+  let daily = wx.out.forecast.daily ?? []
+  let hourly = (wx.out.forecast.hourly ?? []).filter(h => h.time > now - 1800).take(24)
+  let today = daily[0]
+  let stationName = wx.out.location_name ?? stationList.filter(s => s.station_id == sid)[0].name ?? "tempest"
+
+  let tempU = imperial ? "°F" : "°C"
+  let windU = imperial ? "mph" : "km/h"
+  let rainU = imperial ? "in" : "mm"
+  let presU = imperial ? "inHg" : "mb"
+  let distU = imperial ? "mi" : "km"
+
+  let icons = {
+    "clear-day": "", "clear-night": "", "cloudy": "", "foggy": "",
+    "partly-cloudy-day": "", "partly-cloudy-night": "",
+    "possibly-rainy-day": "", "possibly-rainy-night": "",
+    "possibly-sleet-day": "", "possibly-sleet-night": "",
+    "possibly-snow-day": "", "possibly-snow-night": "",
+    "possibly-thunderstorm-day": "", "possibly-thunderstorm-night": "",
+    "rainy": "", "sleet": "", "snow": "", "thunderstorm": "", "windy": ""
+  }
+  let icon = get(icons, cc.icon ?? "", "")
+  let sky = contains(["clear-day", "partly-cloudy-day"], cc.icon ?? "") ? yellow
+    : contains(["clear-night", "partly-cloudy-night"], cc.icon ?? "") ? blue : foreground
+  let tempColor = cc.air_temperature == null ? foreground
+    : (imperial ? cc.air_temperature : cc.air_temperature * 1.8 + 32) >= 90 ? red
+    : (imperial ? cc.air_temperature : cc.air_temperature * 1.8 + 32) >= 75 ? orange
+    : (imperial ? cc.air_temperature : cc.air_temperature * 1.8 + 32) <= 32 ? blue : cyan
+  let trend = cc.pressure_trend == "rising" ? "↑" : cc.pressure_trend == "falling" ? "↓" : "→"
+  let presDigits = imperial ? 2 : 0
+  let rainDigits = imperial ? 2 : 1
+  let uv = num(cc.uv, 0)
+  let strikes = num(cc.lightning_strike_count_last_3hr, 0)
+  let age = cc.time == null ? null : now - cc.time
+
+  onTap: screen()
+
+  component Rule() {
+    Spacer { height: 1; fill: width; background: alpha(muted, 0.25) }
+  }
+
+  component Mini(glyph, value, tint = foreground) {
+    Row {
+      gap: 4
+      align: center
+      Text { text: glyph; font: icon; fontSize: 13; color: tint; width: 16; align: center }
+      Text { text: value; style: small; maxLines: 1; weight: 1 }
+    }
+  }
+
+  component Stat(glyph, label, value, tint = foreground) {
+    Row {
+      gap: 10
+      align: center
+      padding: [10, 8]
+      border: 1
+      borderColor: alpha(muted, 0.3)
+      Text { text: glyph; font: icon; fontSize: 22; color: tint; width: 28; align: center }
+      Column {
+        gap: 0
+        weight: 1
+        Text { text: label; style: label; color: muted; maxLines: 1 }
+        Text { text: value; style: body; maxLines: 1 }
+      }
+    }
+  }
+
+  component Unit(id, label) {
+    Text {
+      text: label
+      style: small
+      padding: [10, 5]
+      border: 1
+      borderColor: units == id ? accent : alpha(muted, 0.3)
+      color: units == id ? accent : muted
+      onTap: units = id
+    }
+  }
+
+  // ── the tile ──
+  Column {
+    gap: 4
+    if token == null {
+      Text { text: ""; font: icon; fontSize: 32; color: accent }
+      Text { text: "tempest"; style: title }
+      Text { text: "tap to connect your station"; style: small; color: muted; maxLines: 2 }
+    } else if !ok {
+      Text { text: "tempest"; style: label; color: accent }
+      Spacer { weight: 1 }
+      Text {
+        text: wx == null && stations == null ? "loading…"
+          : stations.code == 401 || wx.code == 401 ? "token not accepted · tap to fix"
+          : stations.ok == true && len(stationList) == 0 ? "no stations on this account"
+          : "station offline"
+        style: small; color: muted; maxLines: 2
+      }
+      Spacer { weight: 1 }
+    } else {
+      Row {
+        gap: 6
+        align: center
+        Text { text: lower(stationName); style: label; color: accent; weight: 1; maxLines: 1 }
+        Text { text: age == null ? "" : age < 120 ? "live" : fmtAgo(cc.time, now); style: label; color: age != null && age > 900 ? red : muted; maxLines: 1 }
+      }
+      Row {
+        gap: 8
+        align: center
+        Text { text: icon; font: icon; fontSize: 30; color: sky; width: 34; align: center }
+        Text { text: "${round(cc.air_temperature)}°"; fontSize: 34; color: tempColor; maxLines: 1 }
+        Column {
+          gap: 0
+          weight: 1
+          Text { text: lower(cc.conditions ?? ""); style: small; align: end; maxLines: 1 }
+          Text { text: "↑${round(today.air_temp_high)}° ↓${round(today.air_temp_low)}°"; style: small; color: muted; align: end; maxLines: 1 }
+        }
+      }
+      Text { text: "feels ${round(cc.feels_like)}° · dew ${round(cc.dew_point)}°"; style: small; color: muted; maxLines: 1 }
+      Spacer { weight: 1 }
+      Rule {}
+      Grid {
+        columns: 2
+        gap: 4
+        Mini { glyph: ""; value: "${round(cc.wind_avg)} ${cc.wind_direction_cardinal ?? ""} g${round(cc.wind_gust)}"; tint: cyan }
+        Mini { glyph: ""; value: "${round(cc.relative_humidity)}%"; tint: blue }
+        Mini { glyph: ""; value: "${fixed(cc.sea_level_pressure, presDigits)} ${trend}" }
+        Mini { glyph: ""; value: "${fixed(num(cc.precip_accum_local_day, 0), rainDigits)} ${rainU}"; tint: blue }
+        if (tileHeight ?? 0) > 230 {
+          Mini { glyph: ""; value: "uv ${fixed(uv, 0)}"; tint: uv >= 6 ? red : uv >= 3 ? yellow : green }
+          Mini { glyph: ""; value: strikes > 0 ? "${strikes} · ${cc.lightning_strike_last_distance} ${distU}" : "no strikes"; tint: strikes > 0 ? yellow : muted }
+        }
+      }
+    }
+  }
+
+  // ── the full screen ──
+  screen {
+    title: "tempest"
+    Column {
+      scroll: true
+      onPull: refresh()
+      gap: 12
+      padding: [12, 4]
+
+      if token == null {
+        Text { text: "Connect your Tempest station"; style: title }
+        Text { text: "Make a personal access token at tempestwx.com › Settings › Data Authorizations, then paste it here. It's kept encrypted on this phone and only sent to WeatherFlow."; style: muted }
+        Input { placeholder: "personal access token"; password: true; focus: true; onSubmit: { token = trim(value); stationPick = null } }
+        Text { text: "open tempestwx.com ↗"; color: accent; onTap: url("https://tempestwx.com/settings/tokens") }
+      } else {
+        if !ok {
+          Text {
+            text: wx == null && stations == null ? "loading…"
+              : stations.code == 401 || wx.code == 401 ? "WeatherFlow didn't accept this token."
+              : stations.ok == true && len(stationList) == 0 ? "This account has no stations."
+              : "Couldn't reach the station (${wx.code ?? stations.code ?? "offline"})."
+            style: muted
+          }
+        } else {
+          // now
+          Row {
+            gap: 12
+            align: center
+            Text { text: icon; font: icon; fontSize: 64; color: sky; width: 80; align: center }
+            Column {
+              gap: 0
+              weight: 1
+              Text { text: "${fixed(cc.air_temperature, 1)}${tempU}"; style: huge; color: tempColor }
+              Text { text: lower(cc.conditions ?? ""); style: body }
+              Text { text: "feels ${round(cc.feels_like)}° · ↑${round(today.air_temp_high)}° ↓${round(today.air_temp_low)}°"; style: small; color: muted }
+            }
+          }
+          Text { text: "${stationName} · updated ${age == null ? "…" : age < 60 ? "just now" : fmtAgo(cc.time, now) + " ago"}"; style: small; color: muted }
+
+          Grid {
+            columns: 2
+            gap: 8
+            Stat { glyph: ""; label: "wind ${cc.wind_direction_cardinal ?? ""} ${round(cc.wind_direction)}°"; value: "${fixed(cc.wind_avg, 1)} ${windU}"; tint: cyan }
+            Stat { glyph: ""; label: "gust"; value: "${fixed(cc.wind_gust, 1)} ${windU}"; tint: cc.wind_gust > (imperial ? 25 : 40) ? orange : cyan }
+            Stat { glyph: ""; label: "humidity"; value: "${round(cc.relative_humidity)}%"; tint: blue }
+            Stat { glyph: ""; label: "dew point"; value: "${fixed(cc.dew_point, 1)}${tempU}" }
+            Stat { glyph: ""; label: "pressure · ${cc.pressure_trend ?? ""}"; value: "${fixed(cc.sea_level_pressure, presDigits)} ${presU} ${trend}" }
+            Stat { glyph: ""; label: "uv index"; value: "${fixed(uv, 1)}"; tint: uv >= 6 ? red : uv >= 3 ? yellow : green }
+            Stat { glyph: ""; label: "solar"; value: "${round(cc.solar_radiation)} W/m²"; tint: yellow }
+            Stat { glyph: ""; label: "brightness"; value: "${fmtNum(cc.brightness, {compact: true})} lux"; tint: yellow }
+            Stat { glyph: ""; label: "rain today"; value: "${fixed(num(cc.precip_accum_local_day, 0), rainDigits)} ${rainU}"; tint: blue }
+            Stat { glyph: ""; label: "yesterday"; value: "${fixed(num(cc.precip_accum_local_yesterday, 0), rainDigits)} ${rainU}"; tint: blue }
+            Stat { glyph: ""; label: "strikes · 3h"; value: "${strikes}"; tint: strikes > 0 ? yellow : muted }
+            Stat { glyph: ""; label: "last strike"; value: cc.lightning_strike_last_epoch == null ? "none" : "${cc.lightning_strike_last_distance} ${distU} · ${fmtAgo(cc.lightning_strike_last_epoch, now)}"; tint: muted }
+            Stat { glyph: ""; label: "sunrise"; value: today.sunrise == null ? "…" : fmtTime(today.sunrise, "h:mm a"); tint: yellow }
+            Stat { glyph: ""; label: "sunset"; value: today.sunset == null ? "…" : fmtTime(today.sunset, "h:mm a"); tint: orange }
+          }
+
+          Rule {}
+          Text { text: "next hours"; style: label; color: muted }
+          Row {
+            scroll: true
+            gap: 14
+            for h in hourly key h.time {
+              Column {
+                gap: 2
+                align: center
+                Text { text: lower(fmtTime(h.time, "ha")); style: label; color: muted; align: center }
+                Text { text: get(icons, h.icon ?? "", ""); font: icon; fontSize: 20; align: center }
+                Text { text: "${round(h.air_temperature)}°"; style: body; align: center }
+                Text { text: "${h.precip_probability ?? 0}%"; style: label; color: (h.precip_probability ?? 0) >= 40 ? blue : muted; align: center }
+              }
+            }
+          }
+
+          Rule {}
+          Text { text: "next days"; style: label; color: muted }
+          let lo = min(daily.map(d => d.air_temp_low))
+          let hi = max(daily.map(d => d.air_temp_high))
+          Column {
+            gap: 8
+            for d, i in daily key d.day_start_local {
+              Row {
+                gap: 10
+                align: center
+                Text { text: i == 0 ? "today" : lower(fmtTime(d.day_start_local, "EEE")); style: body; width: 52; maxLines: 1 }
+                Text { text: get(icons, d.icon ?? "", ""); font: icon; fontSize: 20; width: 26; align: center }
+                Text { text: "${d.precip_probability ?? 0}%"; style: small; color: (d.precip_probability ?? 0) >= 40 ? blue : muted; width: 40; align: end }
+                Text { text: "${round(d.air_temp_low)}°"; style: small; color: muted; width: 34; align: end }
+                // The day's low to high on the week's shared scale.
+                Row {
+                  weight: 1
+                  gap: 0
+                  height: 6
+                  radius: 3
+                  background: alpha(muted, 0.2)
+                  Spacer { weight: 0.001 + (hi > lo ? (d.air_temp_low - lo) / (hi - lo) : 0) }
+                  Spacer { weight: 0.04 + (hi > lo ? (d.air_temp_high - d.air_temp_low) / (hi - lo) : 1); height: 6; radius: 3; background: accent }
+                  Spacer { weight: 0.001 + (hi > lo ? (hi - d.air_temp_high) / (hi - lo) : 0) }
+                }
+                Text { text: "${round(d.air_temp_high)}°"; style: small; width: 34 }
+              }
+            }
+          }
+        }
+
+        Rule {}
+        Row {
+          gap: 8
+          align: center
+          Text { text: "units"; style: label; color: muted; weight: 1 }
+          Unit { id: "imperial"; label: "°F · mph · in" }
+          Unit { id: "metric"; label: "°C · km/h · mm" }
+        }
+        if len(stationList) > 1 {
+          Text { text: "station"; style: label; color: muted }
+          Flow {
+            gap: 8
+            for s in stationList key s.station_id {
+              Text {
+                text: s.name
+                style: small
+                padding: [10, 5]
+                border: 1
+                borderColor: s.station_id == sid ? accent : alpha(muted, 0.3)
+                color: s.station_id == sid ? accent : muted
+                onTap: stationPick = s.station_id
+              }
+            }
+          }
+        }
+        Row {
+          gap: 16
+          Text { text: "open tempestwx.com ↗"; style: small; color: accent; onTap: url("https://tempestwx.com/station/${enc(str(sid ?? ""))}") }
+          Spacer { weight: 1 }
+          Text { text: "disconnect"; style: small; color: red; onTap: { token = null; stationPick = null } }
+        }
+      }
+    }
+  }
+}
